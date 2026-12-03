@@ -52,7 +52,11 @@ const SRC =
   "https://raw.githubusercontent.com/github/rest-api-description/main" +
   "/descriptions/api.github.com/api.github.com.json";
 
-const args = new Set(process.argv.slice(2));
+// Read argv at call time, not at import: ES imports run before the importer's body,
+// so a test that pushes `--offline` after importing this module was silently ignored
+// and fetched the live schema instead of the pinned fixture (red when GitHub adds a
+// permission, as it did with 2 new slugs by 2026-12-02).
+const args = { has: (flag) => process.argv.slice(2).includes(flag) };
 
 /** Naive display-name -> slug guess. Its failures are the point, not a bug. */
 export const guessSlug = (name, plane) => {
