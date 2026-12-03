@@ -1,38 +1,75 @@
 # required-baseline — the enforced security FLOOR for every repo. Unlike the opt-in
 # repo-standard caller (which a repo chooses to adopt), this is injected on every
 # repo's PRs by an org ruleset (the `workflows` rule) — so even un-adopted and
-# brand-new repos get OSV + dependency-review with no per-repo wiring.
+# brand-new repos get the static scans with no per-repo wiring.
 #
-# Must be a normal `on: pull_request` workflow (required workflows can't be reusable).
-# Report-only (continue-on-error): the floor guarantees the scan RUNS on every PR and
-# surfaces findings; promote to a hard gate later by dropping continue-on-error.
+# ── Single owner of the static scans ─────────────────────────────────────────
+# PR CI here is STATIC ANALYSIS ONLY (nothing is built) and each concern has exactly
+# one owner. This file owns, by calling the reusable lanes in bounded-systems/ci-workflows:
+#   sbom-scan  dependency vulnerabilities (Syft SBOM, then osv-scanner)
+#   code-scan  gitleaks (secrets in history), Semgrep (insecure code), zizmor (Actions)
+#   iac-scan   Trivy config + TFLint, only when the repo has tracked *.tf files
+# It REPLACES the inline OSV-Scanner step and `dependency-review` that used to live
+# here, and supersedes the per-repo osv-scan.yml callers (ci-workflows
+# templates/deps.yml, now deprecated: repos still carrying a deps.yml should delete it).
+# NOT here, deliberately: CodeQL (handled separately; ruleset workflows may not use most
+# CodeQL actions anyway), and nix-scan (eval-only, stays a per-repo caller).
+#
+# ── Reusable workflows ARE allowed inside a required workflow ────────────────
+# The old header said "required workflows can't be reusable". That is wrong for the
+# direction used here. GitHub's ruleset-workflow troubleshooting docs speak of "a reusable
+# workflow that the ruleset workflow calls" (docs: repositories/configuring-branches-and-
+# merges-in-your-repository/managing-rulesets/troubleshooting-rules.md, "Using CodeQL in a
+# ruleset workflow"), so a job here may `uses:` a reusable workflow. What cannot be
+# done is requiring a `workflow_call`-only file directly as the ruleset workflow; this
+# file is a normal `on: pull_request` workflow and calls the lanes from its jobs.
+# ci-workflows is public, so the lanes resolve from every repo, private ones included.
+#
+# ── How the ruleset references this file ─────────────────────────────────────
+# Org ruleset `required-baseline` (id 21805316): a `workflows` rule on every repo's
+# default branch, path `.github/workflows/required-baseline.yml`, ref
+# `refs/heads/main`. The ref is a BRANCH, not a SHA: merging a change to this file on
+# `main` changes it for EVERY repo's next PR, immediately. That is why the lanes below
+# are called at a full commit SHA (a lane edit in ci-workflows reaches the org only by
+# a reviewed bump here) and why this file's own changes want the same care as a ruleset
+# edit. Required workflows run on pull_request / merge_group only, so this file can
+# never be the home of a scheduled rescan.
+#
+# ── Posture: org-wide dated grace ────────────────────────────────────────────
+# Every lane runs `report-only: true` with ONE shared `grace-expires` date, the
+# ORG_GRACE_EXPIRES constant below. Until then findings surface as warnings on every
+# PR and nothing is blocked; grace lasts through the final day, and from the day after
+# the lanes fail hard BY THEMSELVES, with no further edit here. To move the date,
+# change the one constant and say why. Tool and network failures fail hard in every mode
+# (a lane that cannot run must never be green), so an infrastructure break in a lane is
+# red now, not only after the date.
+#
 # Actions SHA-pinned (org policy); invocations match prx + repo-standard.
 #
-# ── Why `osv` and `dependency-review` skip on private repos (#362) ───────────
-# Both jobs are no-ops on the org's private repos: OSV-Scanner finds no supported
-# lockfile in `.github-private`, and dependency-review needs GitHub Advanced
-# Security, which the private repos do not have. Each fire still bills its
-# startup minute against the private quota. MEASURED, August 2026,
-# `.github-private`: 50 runs × 2 jobs = 100 billable minutes
-# (`actions-spend-census.sh`, `.github-private`#868); one run inspected,
-# 33701664258 — both jobs green with nothing evaluated. Forward ≈250/month once
-# `.github-private`'s PR rate is included — INFERRED from the August rate, not
-# measured.
+# ── Why `sbom-scan` still skips private repos, and `code-scan`/`iac-scan` do not ──
+# Policy is that code-only scans run on EVERY PR, so `code-scan` and `iac-scan` run on
+# private repos too. `sbom-scan` is a dependency scan, not a code scan, and keeps the
+# skip from the old `osv`/`dependency-review` jobs (#362). That reasoning only PARTLY
+# survives, and it is stated here so nobody reads the skip as settled:
+#   - Still true: the org's private repos' quota is the constraint, and the measured
+#     August 2026 no-op (`.github-private`, 50 runs x 2 jobs = 100 billable minutes,
+#     `actions-spend-census.sh`, `.github-private`#868, run 33701664258 green with
+#     nothing evaluated) was a lockfile-less repo. A Syft pass over a lockfile-less
+#     repo is the same no-op, but that measurement is for `.github-private` only and
+#     was never taken for `sbom-scan`.
+#   - No longer true: the `dependency-review` half needed GitHub Advanced Security; the
+#     lanes do not. A private repo WITH a lockfile would now get a real scan, so the
+#     skip is a spend decision, not a "nothing to evaluate" fact.
+# REVISIT when a private repo carries lockfiles worth scanning (flip the one `if:` on
+# `sbom-scan`). Done-when: a private-repo PR shows `sbom-scan` as `skipped`, not
+# `success` with nothing evaluated.
 #
-# Whether "no private repo can satisfy GHAS" holds is a PLAN question, not a
-# settled fact: `.github-private`'s `registry/schema.ts:13` says Team,
-# `docs/merge-gate.md:779` says Free, and Code Security is purchasable on Team.
-# The skip is correct either way until GHAS is enabled on a private repo — at
-# that point REVISIT the `if:` on `dependency-review` (and on `osv`, if a private
-# repo grows a supported lockfile). Done-when: a private-repo PR shows both jobs
-# as `skipped`, not `success` with nothing evaluated.
-#
-# The condition is scoped to the two JOBS, not the workflow, on purpose: a
-# future `repository_dispatch` step here (`.github-private`#779) must not be
-# skipped by it. This is `on: pull_request`, not `workflow_call`, so the
-# calling repo is `github.event.repository` straight from the PR event payload,
-# where `.private` is a boolean; `!= true` (rather than `== false`) keeps the
-# jobs RUNNING if the field is ever absent — the floor fails toward scanning.
+# The private-repo condition is scoped to the JOB, not the workflow, on purpose: a
+# future `repository_dispatch` step here (`.github-private`#779) must not be skipped by
+# it. This is `on: pull_request`, not `workflow_call`, so the calling repo is
+# `github.event.repository` straight from the PR event payload, where `.private` is a
+# boolean; `!= true` (rather than `== false`) keeps the job RUNNING if the field is ever
+# absent — the floor fails toward scanning.
 name: required-baseline
 
 on:
@@ -41,13 +78,24 @@ on:
 permissions:
   contents: read
 
+env:
+  # THE one org-wide grace date (YYYY-MM-DD). Findings are warnings through this day and
+  # hard failures from the next. Read by the `discover` job and handed to every lane,
+  # because the `env` context is not available in a reusable-workflow call's `with:`.
+  ORG_GRACE_EXPIRES: "2027-03-01"
+
 jobs:
-  osv:
-    # Private repos: measured no-op, see header (#362). Job-scoped on purpose.
-    if: github.event.repository.private != true
+  # Two small facts the lanes need: the grace date (above) and whether the repo has any
+  # tracked *.tf files. iac-scan hard-fails on an empty target list, so it may only be
+  # called when there is something to scan. `git ls-files` (tracked files) is the same
+  # definition iac-scan's own discovery uses.
+  discover:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      has-tf: ${{ steps.facts.outputs.has-tf }}
+      grace-expires: ${{ steps.facts.outputs.grace-expires }}
     steps:
       - uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
@@ -55,35 +103,42 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: OSV-Scanner (report-only)
-        continue-on-error: true
-        uses: google/osv-scanner-action/osv-scanner-action@9a498708959aeaef5ef730655706c5a1df1edbc2 # v2.3.8
-        with:
-          scan-args: |-
-            --format=sarif
-            --output=results.sarif
-            --recursive
-            .
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
-        with:
-          name: osv-scanner-results
-          path: results.sarif
-          retention-days: 5
+      - id: facts
+        run: |
+          set -euo pipefail
+          echo "grace-expires=${ORG_GRACE_EXPIRES}" >> "$GITHUB_OUTPUT"
+          if [ -n "$(git ls-files -- '*.tf' | head -n 1)" ]; then
+            echo "has-tf=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-tf=false" >> "$GITHUB_OUTPUT"
+          fi
 
-  dependency-review:
-    # Private repos: measured no-op, see header (#362). Job-scoped on purpose.
+  sbom-scan:
+    needs: discover
+    # Private repos: spend decision, see header. Job-scoped on purpose.
     if: github.event.repository.private != true
-    runs-on: ubuntu-latest
     permissions:
       contents: read
-    steps:
-      - uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Report-only: degrades gracefully on repos without Dependency graph enabled.
-      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
-        continue-on-error: true
-        with:
-          fail-on-severity: high
+    uses: bounded-systems/ci-workflows/.github/workflows/sbom-scan.yml@2047343a3b34de015f6eeb1e60cc525157468c61 # main (#50)
+    with:
+      report-only: true
+      grace-expires: ${{ needs.discover.outputs.grace-expires }}
+
+  code-scan:
+    needs: discover
+    permissions:
+      contents: read
+    uses: bounded-systems/ci-workflows/.github/workflows/code-scan.yml@2047343a3b34de015f6eeb1e60cc525157468c61 # main (#50)
+    with:
+      report-only: true
+      grace-expires: ${{ needs.discover.outputs.grace-expires }}
+
+  iac-scan:
+    needs: discover
+    if: needs.discover.outputs.has-tf == 'true'
+    permissions:
+      contents: read
+    uses: bounded-systems/ci-workflows/.github/workflows/iac-scan.yml@2047343a3b34de015f6eeb1e60cc525157468c61 # main (#50)
+    with:
+      report-only: true
+      grace-expires: ${{ needs.discover.outputs.grace-expires }}
