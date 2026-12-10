@@ -70,6 +70,15 @@
 # `github.event.repository` straight from the PR event payload, where `.private` is a
 # boolean; `!= true` (rather than `== false`) keeps the job RUNNING if the field is ever
 # absent — the floor fails toward scanning.
+#
+# ── PRIVATE REPOS SKIP THE WHOLE BASELINE (2026-12-10) ───────────────────────
+# The org no longer pays for GitHub-hosted Actions minutes. Public repos run on hosted
+# runners free; a private repo's run is billed. Every lane here is GitHub-hosted, so in
+# a private repo `discover` is skipped and every lane that `needs` it skips with it.
+# A skipped job reports success to a required check, so private PRs still merge, with
+# $0 spend. This drops `code-scan` and `iac-scan` from private repos, which the policy
+# above wanted; bring them back by running them on a self-hosted runner, not by
+# removing this `if:`. Same change as ci-workflows#106 for `baseline.yml`.
 name: required-baseline
 
 on:
@@ -90,6 +99,8 @@ jobs:
   # called when there is something to scan. `git ls-files` (tracked files) is the same
   # definition iac-scan's own discovery uses.
   discover:
+    # Private repos: hosted minutes are unpaid, see the header. Every lane needs this job.
+    if: github.event.repository.private != true
     runs-on: ubuntu-latest
     permissions:
       contents: read

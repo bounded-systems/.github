@@ -115,6 +115,11 @@ permissions:
 
 jobs:
   pr-claim:
+    # Private repos skip: the org no longer pays for GitHub-hosted minutes, and a
+    # private repo's run is billed. A skipped job reports success to the required
+    # check `pr-claim / pr-claim`, so private PRs still merge. In a reusable
+    # workflow `github.event` is the caller's event, so this is the calling repo.
+    if: github.event.repository.private != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
