@@ -290,6 +290,26 @@ test("_auto-merge: broker-minted identity, no checkout, never pull_request_targe
   assert.doesNotMatch(armStep, /github\.token/, "the arm step never falls back to GITHUB_TOKEN");
 });
 
+// ── _auto-merge arms only PRs into the default branch ──
+//
+// The gate reads the DEFAULT branch's rules. A PR into any other branch (a stacked PR,
+// based on another PR's unprotected branch) was armed on rules that do not apply to it,
+// and merged into that branch within a minute (.github#439). Both the event-time `if`
+// and the live re-read in the arm step must compare the base with the default branch.
+test("_auto-merge: only a PR whose base is the default branch is armed", () => {
+  const src = readFileSync(join(DIR, "_auto-merge.yml"), "utf8")
+    .split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const jobIf = src.slice(src.indexOf("arm:"), src.indexOf("runs-on:"));
+  assert.match(jobIf, /github\.event\.pull_request\.base\.ref == github\.event\.repository\.default_branch/,
+    "the job's if skips a PR whose base is not the default branch");
+  const armStep = src.slice(src.indexOf("name: Arm auto-merge"));
+  assert.match(armStep, /baseRefName/, "the arm step re-reads the live base");
+  assert.match(armStep, /if \[ "\$base_ref" != "\$DEFAULT_BRANCH" \]; then[\s\S]*?exit 0/,
+    "a live base other than the default branch exits before any merge call");
+  assert.ok(armStep.indexOf('"$base_ref" != "$DEFAULT_BRANCH"') < armStep.indexOf("gh pr merge"),
+    "the base check comes before the first merge call");
+});
+
 // ── _auto-merge's gate: "gated" means a CI context is required — the claim alone is not one ──
 //
 // `required-baseline` requires `pr-claim / pr-claim` on every default branch in the org.

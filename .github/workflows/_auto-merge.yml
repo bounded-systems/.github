@@ -70,10 +70,17 @@ jobs:
     # A draft is the author saying "not ready" — never armed. A fork PR has no
     # OIDC identity — see the header; it is skipped here rather than failed at
     # the mint. Anything that is not a pull_request event has nothing to arm.
+    # Only a PR into the DEFAULT branch is armed. The gate below reads the
+    # default branch's rules, so a PR into any other branch was armed on rules
+    # that do not apply to it: a PR stacked on another PR's branch (which has no
+    # rules) merged into that branch within a minute of opening (.github#439),
+    # and the parent PR then carried both changes. A stacked PR waits until it
+    # is retargeted to the default branch and pushed again.
     if: >-
       github.event_name == 'pull_request'
       && github.event.pull_request.draft == false
       && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-latest
     permissions:
       id-token: write # OIDC → broker; the caller must grant this
@@ -132,6 +139,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           METHOD: ${{ inputs.merge_method }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           case "$METHOD" in
@@ -156,11 +164,16 @@ jobs:
           esac
 
           # Facts first, from the PR itself — never from an error string.
-          state="$(gh pr view "$PR_URL" --json isDraft,mergeStateStatus,autoMergeRequest \
-            --jq '"\(.isDraft) \(.mergeStateStatus) \(if .autoMergeRequest == null then "unarmed" else "armed" end)"')"
-          read -r draft merge_state armed <<< "$state"
-          echo "isDraft=$draft mergeStateStatus=$merge_state autoMerge=$armed"
+          state="$(gh pr view "$PR_URL" --json isDraft,mergeStateStatus,autoMergeRequest,baseRefName \
+            --jq '"\(.isDraft) \(.mergeStateStatus) \(if .autoMergeRequest == null then "unarmed" else "armed" end) \(.baseRefName)"')"
+          read -r draft merge_state armed base_ref <<< "$state"
+          echo "isDraft=$draft mergeStateStatus=$merge_state autoMerge=$armed base=$base_ref"
 
+          # The job's `if` checked the base at the event; this is the live one.
+          if [ "$base_ref" != "$DEFAULT_BRANCH" ]; then
+            echo "::notice title=not armed: not into the default branch::the PR's base is now $base_ref, not $DEFAULT_BRANCH. Only PRs into $DEFAULT_BRANCH are armed."
+            exit 0
+          fi
           if [ "$draft" = "true" ]; then
             echo "::notice title=not armed::the PR became a draft between the event and this step. Nothing to do."
             exit 0
