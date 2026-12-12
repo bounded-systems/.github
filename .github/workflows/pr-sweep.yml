@@ -158,6 +158,23 @@ jobs:
           for name in $repos; do
             R="$OWNER/$name"
             for n in $(gh api --paginate "repos/$R/pulls?state=open&per_page=100" --jq '.[].number' | sort -n); do
+              # RELEASE LANE GUARD: a PR that satisfies the release predicate
+              # merges only through release-merge.yml, after a keeper-verified
+              # passkey approval of its head. The sweep neither merges nor
+              # stale-closes it. The predicate is RE-EVALUATED here from the
+              # live PR (the same jq pr-claim runs); a label proves nothing. If
+              # the evaluation itself fails, fail safe: leave the PR alone.
+              if rl="$(scripts/release-lane.sh "$R" "$n" 2>/dev/null)"; then
+                release="$(jq -r '.matched and .ok' <<<"$rl")"
+              else
+                release="unreadable"
+              fi
+              if [ "$release" != "false" ]; then
+                if [ "$release" = "true" ]; then why="release PR"; else why="release predicate unreadable"; fi
+                echo "keep         $R#$n ($why: merges only through release-merge.yml)"
+                kept=$((kept+1))
+                continue
+              fi
               pr="$(gh api "repos/$R/pulls/$n")"
               state="$(jq -r .mergeable_state <<<"$pr")"
               if [ "$state" = "unknown" ]; then
