@@ -153,6 +153,7 @@ exit 1
         LABEL: "claimed",
         MAX_AGE: "0",
         NEED_DOOR: "false",
+        DEPENDABOT_LANE: "",
         ...env,
       },
     });
@@ -503,4 +504,151 @@ test("#282: that explanation is absent when the failure is NOT the label case", 
   });
   assert.equal(r.status, 1);
   assert.doesNotMatch(r.summary, /claim _comment_ alone does not register/);
+});
+
+// ── The Dependabot lane (.github#434 lane, bot PRs that cannot write a claim) ─
+// Fixture shapes are read from a real Dependabot PR over GraphQL (site#296,
+// 2026-12-12): author {__typename: Bot, login: dependabot}, commit author user
+// `dependabot[bot]`, signature signer `web-flow`. A human commit on top shows as
+// a User author with a null signature.
+
+const LANE = "bounded-systems/.github#428";
+const botCommit = (oid = "aaaaaaaa11") => ({
+  commit: { oid, message: "Bump actions/checkout", author: { user: { login: "dependabot[bot]" } },
+    signature: { isValid: true, signer: { login: "web-flow" } } },
+});
+const humanCommit = (oid = "9b86cd4500") => ({
+  commit: { oid, message: "ci: fresh head", author: { user: { login: "bdelanghe" } }, signature: null },
+});
+const botPr = ({
+  body = "Bumps actions/checkout from 4 to 5.",
+  author = { __typename: "Bot", login: "dependabot" },
+  headRefName = "dependabot/github_actions/actions-9a6abe76ca",
+  isCrossRepository = false,
+  files = [".github/workflows/ci.yml", "package-lock.json"],
+  commits = [botCommit()],
+  filesMore = false,
+  commitsMore = false,
+} = {}) => {
+  const p = prPayload(body);
+  Object.assign(p.data.repository.pullRequest, {
+    author, headRefName, isCrossRepository,
+    files: { pageInfo: { hasNextPage: filesMore }, nodes: files.map((path) => ({ path })) },
+    commits: { pageInfo: { hasNextPage: commitsMore }, nodes: commits },
+  });
+  return p;
+};
+const laneIssue = { 428: issue({ labels: ["claimed", "standing-claim"] }) };
+const laneComments = { 428: [claimComment("bdelanghe")] };
+const runLane = (pr, extra = {}) => run({
+  pr, issues: laneIssue, comments: laneComments, repo: "bounded-systems/site",
+  env: { DEPENDABOT_LANE: LANE }, ...extra,
+});
+
+test("lane green: untouched Dependabot work names the standing claim with an empty body", () => {
+  const r = runLane(botPr());
+  assert.equal(r.status, 0, r.output);
+  assert.match(r.summary, /bounded-systems\/\.github#428.*\| lane \|.*✅ live/);
+});
+
+test("lane red: a human commit on top (the site#296 shape) — and the warning names the sha", () => {
+  const r = runLane(botPr({ commits: [botCommit(), humanCommit()] }));
+  assert.equal(r.status, 1);
+  assert.match(r.output, /not pure Dependabot work/);
+  assert.match(r.output, /9b86cd45/);
+  assert.match(r.output, /@dependabot recreate/);
+});
+
+test("lane red: a commit authored as dependabot[bot] without a valid web-flow signature", () => {
+  for (const signature of [null, { isValid: false, signer: { login: "web-flow" } }, { isValid: true, signer: { login: "bdelanghe" } }]) {
+    const c = botCommit();
+    c.commit.signature = signature;
+    const r = runLane(botPr({ commits: [c] }));
+    assert.equal(r.status, 1, JSON.stringify(signature));
+  }
+});
+
+test("lane red: a User called dependabot is not the bot", () => {
+  const r = runLane(botPr({ author: { __typename: "User", login: "dependabot" } }));
+  assert.equal(r.status, 1);
+});
+
+test("lane red: a file outside the dependency allowlist", () => {
+  const r = runLane(botPr({ files: ["package.json", "src/x.ts"] }));
+  assert.equal(r.status, 1);
+  assert.match(r.output, /src\/x\.ts/);
+});
+
+test("lane: every allowlisted dependency file shape passes", () => {
+  const files = [".github/workflows/a.yaml", "action.yml", "tools/x/action.yaml", "web/package.json", "web/package-lock.json",
+    "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml", "Cargo.toml", "crates/a/Cargo.lock", "go.mod", "go.sum", "Dockerfile", "flake.lock"];
+  const r = runLane(botPr({ files }));
+  assert.equal(r.status, 0, r.output);
+});
+
+test("lane red: a nested workflow path or a lookalike name is not on the allowlist", () => {
+  for (const f of [".github/workflows/sub/x.yml", "package.json.bak", "evil/.github/workflows/x.yml", "Dockerfile.dev"]) {
+    const r = runLane(botPr({ files: [f] }));
+    assert.equal(r.status, 1, f);
+  }
+});
+
+test("lane red: a fork, or a branch that is not dependabot/", () => {
+  assert.equal(runLane(botPr({ isCrossRepository: true })).status, 1);
+  assert.equal(runLane(botPr({ headRefName: "feature/x" })).status, 1);
+});
+
+test("lane red: files or commits past 100 are not judged, and no commits at all is not a pass", () => {
+  assert.equal(runLane(botPr({ filesMore: true })).status, 1);
+  assert.equal(runLane(botPr({ commitsMore: true })).status, 1);
+  assert.equal(runLane(botPr({ commits: [] })).status, 1);
+});
+
+test("lane red: revoking the lane (label removed or issue closed) turns Dependabot PRs red", () => {
+  const unlabelled = runLane(botPr(), { issues: { 428: issue({ labels: ["standing-claim"] }) }, comments: { 428: [] } });
+  assert.equal(unlabelled.status, 1);
+  const closed = runLane(botPr(), { issues: { 428: issue({ state: "closed", labels: ["claimed"] }) } });
+  assert.equal(closed.status, 1);
+});
+
+test("lane red: a human PR may not cite the lane's issue", () => {
+  const r = run({
+    pr: prPayload("Some change.\n\nClaim-issue: bounded-systems/.github#428"),
+    issues: laneIssue, comments: laneComments, repo: "bounded-systems/site",
+    env: { DEPENDABOT_LANE: LANE },
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.output, /only untouched Dependabot PRs may name it/);
+  assert.match(r.summary, /names no issue/);
+});
+
+test("lane: a human PR with an ordinary claim is unaffected", () => {
+  const r = run({
+    pr: prPayload("Closes #722.", [["bounded-systems/site", 722]]),
+    issues: { 722: issue({ labels: ["claimed"] }) },
+    comments: { 722: [claimComment("claude/x")] },
+    repo: "bounded-systems/site",
+    env: { DEPENDABOT_LANE: LANE },
+  });
+  assert.equal(r.status, 0, r.output);
+});
+
+test("lane: an empty input disables it — Dependabot work then needs a claim like any PR", () => {
+  const r = runLane(botPr(), { env: { DEPENDABOT_LANE: "" } });
+  assert.equal(r.status, 1);
+  assert.match(r.summary, /names no issue/);
+});
+
+test("lane: a malformed input fails naming itself", () => {
+  for (const v of ["#428", "bounded-systems/.github", "a/b#1#2", "a/b/c#1", "a/b#x", "a b/c#1"]) {
+    const r = runLane(botPr(), { env: { DEPENDABOT_LANE: v } });
+    assert.equal(r.status, 1, v);
+    assert.match(r.output, /dependabot_lane_issue must be owner\/repo#N/, v);
+  }
+});
+
+test("lane: the input default is .github#428 and reaches the script through env", () => {
+  const src = readFileSync(WORKFLOW, "utf8");
+  assert.match(src, /dependabot_lane_issue:[\s\S]*?default: bounded-systems\/\.github#428/);
+  assert.match(src, /DEPENDABOT_LANE: \$\{\{ inputs\.dependabot_lane_issue \}\}/);
 });
