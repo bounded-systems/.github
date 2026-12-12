@@ -157,6 +157,11 @@ jobs:
           merged=0 closed=0 kept=0
           for name in $repos; do
             R="$OWNER/$name"
+            # Only PRs into the default branch are swept. A PR into any other
+            # branch (a PR stacked on another PR's branch, which carries no
+            # rules) is `clean` on nothing, so a merge here would fold it into
+            # its parent PR (.github#439). An unreadable default sweeps nothing.
+            default="$(gh api "repos/$R" --jq .default_branch 2>/dev/null || true)"
             for n in $(gh api --paginate "repos/$R/pulls?state=open&per_page=100" --jq '.[].number' | sort -n); do
               # RELEASE LANE GUARD: a PR that satisfies the release predicate
               # merges only through release-merge.yml, after a keeper-verified
@@ -176,6 +181,12 @@ jobs:
                 continue
               fi
               pr="$(gh api "repos/$R/pulls/$n")"
+              base="$(jq -r .base.ref <<<"$pr")"
+              if [ -z "$default" ] || [ "$base" != "$default" ]; then
+                echo "keep         $R#$n (base ${base}, not the default branch ${default:-unreadable})"
+                kept=$((kept+1))
+                continue
+              fi
               state="$(jq -r .mergeable_state <<<"$pr")"
               if [ "$state" = "unknown" ]; then
                 # mergeability is computed lazily; the first GET after a quiet
