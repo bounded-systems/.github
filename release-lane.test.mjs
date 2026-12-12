@@ -97,6 +97,16 @@ test("pr-sweep.yml re-evaluates the predicate before any merge or close", () => 
   assert.match(y, /continue\n/);
 });
 
+test("pr-sweep.yml keeps any PR whose base is not the default branch, before any merge or close", () => {
+  const y = WF("pr-sweep.yml");
+  assert.match(y, /default="\$\(gh api "repos\/\$R" --jq \.default_branch/);
+  const guard = y.indexOf('[ "$base" != "$default" ]');
+  assert.ok(guard > 0, "the base is compared with the default branch");
+  assert.match(y, /if \[ -z "\$default" \] \|\| \[ "\$base" != "\$default" \]; then[\s\S]*?continue\n/, "an unreadable default or another base is kept");
+  assert.ok(guard < y.indexOf('-X PUT "repos/$R/pulls/$n/merge"'), "before the merge");
+  assert.ok(guard < y.indexOf("-f state=closed"), "before the stale close");
+});
+
 test("_auto-merge.yml refuses lane branches before arming or merging, and still has no checkout", () => {
   const y = WF("_auto-merge.yml");
   const guard = y.indexOf("release-please--branches--*");
