@@ -464,12 +464,23 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "✓ authorized by $person (credential $cred)"
 
+      # always(): a ceremony that lapses, fails or is cancelled must still close the
+      # notification it opened, or the issue stays open forever. Guarded on the issue
+      # actually having been opened, and non-fatal: a notification that would not close
+      # must not change the run's result.
       - name: Close the ceremony notification
-        if: ${{ steps.ceremony.outputs.issue_url != '' }}
+        if: ${{ always() && steps.ceremony.outputs.issue_url != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_URL: ${{ steps.ceremony.outputs.issue_url }}
-        run: gh issue close "$ISSUE_URL" --comment "Authorized by Face ID; ceremony complete." || true
+          REDEEM_OUTCOME: ${{ steps.redeem.outcome }}
+        run: |
+          if [ "$REDEEM_OUTCOME" = "success" ]; then
+            comment="Authorized by Face ID; ceremony complete."
+          else
+            comment="Ceremony ended without an authorization (${REDEEM_OUTCOME:-not reached}); nothing was promoted by this run."
+          fi
+          gh issue close "$ISSUE_URL" --comment "$comment" || true
 
 
       # SIGN AFTER APPROVAL (site#243): in deferred_sign mode this mints the artifact's first
