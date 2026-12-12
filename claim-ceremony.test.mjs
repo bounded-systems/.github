@@ -39,6 +39,7 @@ import {
   ceremonyWindowMs,
   encodeToken,
   freshNonce,
+  replyFields,
   runCeremony,
   stampNow,
 } from "./claim-ceremony.mjs";
@@ -113,6 +114,33 @@ test("a completed ceremony returns a token the door accepts", async () => {
   // and the request that was SENT is the one the token is bound to
   assert.deepEqual(calls[0].body.request, request);
   assert.equal(calls[0].body.requestType, request.v);
+});
+
+test("a named reply seat and conversation go to authorize/start beside the request, never inside it", async () => {
+  const { fetchImpl, calls } = scriptedKeeper([
+    jsonRes({ ceremonyId: "cer_r", display: { action: "claim" } }),
+    jsonRes({ authorizationId: "auth_r" }),
+  ]);
+  const { request } = await runCeremony(
+    { ...DOOR, replyTo: "personal-desktop", conversationId: "claim-infra-1066" },
+    { fetchImpl, sleep: async () => {} },
+  );
+  assert.equal(calls[0].body.replyTo, "personal-desktop");
+  assert.equal(calls[0].body.conversationId, "claim-infra-1066");
+  // who is told is not part of what is signed: the request is the one the door recomputes
+  assert.deepEqual(calls[0].body.request, request);
+  assert.equal("replyTo" in request, false);
+});
+
+test("no reply seat sends the body it always sent (the keeper's own default applies)", async () => {
+  const { fetchImpl, calls } = scriptedKeeper([
+    jsonRes({ ceremonyId: "cer_n" }),
+    jsonRes({ authorizationId: "auth_n" }),
+  ]);
+  await runCeremony({ ...DOOR, replyTo: "", conversationId: undefined }, { fetchImpl, sleep: async () => {} });
+  assert.deepEqual(Object.keys(calls[0].body).sort(), ["request", "requestType"]);
+  assert.deepEqual(replyFields({}), {});
+  assert.deepEqual(replyFields({ replyTo: "personal-desktop" }), { replyTo: "personal-desktop" });
 });
 
 test("a keeper that stops sending approveUrl still yields an approvable ceremony", async () => {
