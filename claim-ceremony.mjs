@@ -98,6 +98,18 @@ export function buildRequest({ repo, issue, claimant }, { nonce, issuedAt }) {
   };
 }
 
+/**
+ * The reply fields for `authorize/start`, only those that are set: an unset one
+ * is left out rather than sent empty, so a caller that names no seat sends the
+ * same body as before and the keeper's own default applies.
+ */
+export function replyFields({ replyTo, conversationId } = {}) {
+  return {
+    ...(replyTo ? { replyTo } : {}),
+    ...(conversationId ? { conversationId } : {}),
+  };
+}
+
 /** The token the door takes: base64url of the compact JSON, one pasteable string. */
 export function encodeToken({ authorizationId, nonce, issuedAt }) {
   return Buffer.from(JSON.stringify({ authorizationId, nonce, issuedAt }), "utf8").toString("base64url");
@@ -112,6 +124,12 @@ export function encodeToken({ authorizationId, nonce, issuedAt }) {
  * wait for; a transport error means we never found out. Collapsing them into one
  * "failed" is what turns a timeout into a shrug.
  *
+ * `replyTo` (a chitin seat) and `conversationId` are optional. When given, the
+ * keeper records the outcome for that seat and its relay says it there, so the
+ * session that asked learns the ceremony finished without asking anyone
+ * (infra#1071). They name who is TOLD, never what is approved: neither is in the
+ * request the human signs, and the token is the same either way.
+ *
  * @param onOpen called once with the approval URL, the keeper's display object,
  *   and the window in ms the keeper's response named (null when it named none),
  *   so a caller can print it, post it, or read it aloud. Injected rather than
@@ -119,7 +137,7 @@ export function encodeToken({ authorizationId, nonce, issuedAt }) {
  *   interface.
  */
 export async function runCeremony(
-  { repo, issue, claimant, keeperUrl },
+  { repo, issue, claimant, keeperUrl, replyTo, conversationId },
   { fetchImpl = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), onOpen = () => {} } = {},
 ) {
   const base = keeperUrl.replace(/\/$/, "");
@@ -130,7 +148,7 @@ export async function runCeremony(
   const startRes = await fetchImpl(`${base}/authorize/start`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ requestType: CLAIM_REQUEST_V1, request }),
+    body: JSON.stringify({ requestType: CLAIM_REQUEST_V1, request, ...replyFields({ replyTo, conversationId }) }),
   });
   const start = await startRes.json();
   if (!startRes.ok || !start?.ceremonyId) {
@@ -416,13 +434,13 @@ export async function announceCeremony(
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
 async function main() {
-  const { CLAIM_REPO = "", CLAIM_ISSUE = "", CLAIMANT = "", KEEPER_URL = "" } = process.env;
+  const { CLAIM_REPO = "", CLAIM_ISSUE = "", CLAIMANT = "", KEEPER_URL = "", KEEPER_REPLY_TO = "", KEEPER_CONVERSATION = "" } = process.env;
   if (!KEEPER_URL) {
     console.error("KEEPER_URL is unset — there is no relying party to open a ceremony at.");
     process.exit(1);
   }
   const { token } = await runCeremony(
-    { repo: CLAIM_REPO, issue: CLAIM_ISSUE, claimant: CLAIMANT, keeperUrl: KEEPER_URL },
+    { repo: CLAIM_REPO, issue: CLAIM_ISSUE, claimant: CLAIMANT, keeperUrl: KEEPER_URL, replyTo: KEEPER_REPLY_TO, conversationId: KEEPER_CONVERSATION },
     {
       onOpen: (url, display, windowMs) => {
         console.error(`${approvalPrompt(windowMs)} ${url}`);
