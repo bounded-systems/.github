@@ -1,0 +1,179 @@
+# The release lane's merge door. A release PR (changesets / release-please) is
+# NOT claimed, NOT auto-merged and NOT swept: it merges here, after a person
+# approved THIS commit with a passkey, and nowhere else.
+#
+# ── Why a separate lane ──────────────────────────────────────────────────────
+# Merging a release PR publishes. pr-claim exempts a pure release PR from the
+# ticket claim (_pr-claim.yml, the `release-lane.jq` block), which would leave
+# it with no human gate at all if the auto-merge lane and pr-sweep could still
+# take it. They no longer do (see the guards in _auto-merge.yml and
+# pr-sweep.yml): the only merge path is this file, and it needs a keeper-verified
+# human authorization bound to the exact head commit.
+#
+# ── What it checks, in order, and fails closed on every one ──────────────────
+#   1. The inputs are shaped like a repo name, a PR number and a 40-hex sha.
+#   2. The authorization verifies at the keeper (`/redeem`) at human-authorized
+#      or higher, for the request {repo, pr, head_sha, approver=github.actor}
+#      rebuilt HERE from the inputs. The token carries only an authorizationId;
+#      the head_sha inside the digest is what binds the approval to one commit,
+#      and the keeper's single-use id is the replay protection.
+#   3. The PR is re-read over GraphQL: open, `headRefOid` == head_sha, and the
+#      release-lane predicate (the SAME jq pr-claim runs) holds right now. A
+#      label proves nothing; author, branch, commit signatures and files do.
+#   4. A broker token is minted from `release-merge` and the PR is merged with
+#      the merge endpoint carrying `sha=<head_sha>`, so GitHub itself refuses
+#      if the head moved between step 3 and the call. Never update-branch.
+#
+# Merging under the App identity (not GITHUB_TOKEN) keeps the push lanes on main
+# (publish, version, deploy) firing after the merge.
+#
+# HOW A SESSION STARTS IT: run `node release-ceremony.mjs` (see its header) with
+# RELEASE_REPO / RELEASE_PR / RELEASE_HEAD_SHA / RELEASE_APPROVER / KEEPER_URL,
+# approve with a passkey, then dispatch this workflow, as that same approver,
+# with the same repo / pr / head_sha and the printed token. If the PR gets a new
+# commit, head_sha changes and the approval no longer verifies: run a new ceremony.
+#
+# The broker entry `release-merge` (contents: write, pull_requests: write,
+# pinned to this workflow) lives in the infra broker registry. Until it exists
+# the mint fails at `require:` naming the gap: the intended arrival state.
+name: release-merge
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Repository name in bounded-systems (e.g. prx)"
+        required: true
+        type: string
+      pr:
+        description: "Pull request number"
+        required: true
+        type: string
+      head_sha:
+        description: "Full 40-hex sha of the PR head the human approved"
+        required: true
+        type: string
+      human_authorization:
+        description: >-
+          REQUIRED. A keeper authorization token: base64url of {authorizationId}.
+          Get one with `node release-ceremony.mjs` and approve with a passkey; it
+          prints the token on stdout. Absent or unverifiable is a red run.
+        required: true
+        type: string
+
+permissions:
+  contents: read # checkout, for the local broker action and the shared predicate
+  id-token: write # OIDC -> cf-token-broker
+
+# Per (repo, pr). Never cancel a run that has started: a merge half-done then
+# killed is the worst of both worlds.
+concurrency:
+  group: release-${{ inputs.repo }}-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Preflight - inputs are well-formed and the broker is configured
+        env:
+          REPO: ${{ inputs.repo }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          BROKER: ${{ vars.CF_BROKER_URL }}
+        run: |
+          set -euo pipefail
+          case "$REPO" in
+            (*[!A-Za-z0-9._-]*|"") echo "::error::repo '$REPO' is not a plain repository name"; exit 1 ;;
+          esac
+          case "$PR" in
+            (*[!0-9]*|"") echo "::error::pr '$PR' is not a number"; exit 1 ;;
+          esac
+          case "$HEAD_SHA" in
+            (*[!0-9a-f]*|"") echo "::error::head_sha is not a lowercase hex sha"; exit 1 ;;
+          esac
+          if [ "${#HEAD_SHA}" -ne 40 ]; then
+            echo "::error::head_sha must be the full 40-hex sha"; exit 1
+          fi
+          if [ -z "$BROKER" ]; then
+            echo "::error::CF_BROKER_URL is unset: this door cannot mint a merge identity. Nothing was merged."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+
+      # BEFORE the live read and the mint: a token that does not verify must
+      # stop the run while the PR is untouched. Inputs, never the token's
+      # contents, build the request (release-authorization.test.mjs asserts it).
+      - name: Verify the human authorization for this exact commit
+        id: authorization
+        env:
+          RELEASE_REPO: ${{ inputs.repo }}
+          RELEASE_PR: ${{ inputs.pr }}
+          RELEASE_HEAD_SHA: ${{ inputs.head_sha }}
+          RELEASE_APPROVER: ${{ github.actor }}
+          HUMAN_AUTHORIZATION: ${{ inputs.human_authorization }}
+          KEEPER_URL: "https://keeper.bounded.tools"
+        run: node release-authorization.mjs
+
+      # One identity for the re-read and the merge, minted only after the
+      # authorization verified.
+      - name: Mint the merge identity via the OIDC broker
+        id: app-token
+        uses: ./.github/actions/broker-gh-token
+        with:
+          app: release-merge
+          broker-url: ${{ vars.CF_BROKER_URL }}
+          require: contents, pull_requests
+
+      - name: Re-read the PR - open, head unchanged, still a pure release PR
+        id: live
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ inputs.repo }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: |
+          set -euo pipefail
+          v="$(scripts/release-lane.sh "bounded-systems/$REPO" "$PR")" || {
+            echo "::error title=release-merge: refused::could not read bounded-systems/$REPO#$PR or evaluate the release predicate. Nothing was merged."
+            exit 1
+          }
+          echo "$v"
+          state="$(jq -r .state <<<"$v")"
+          head="$(jq -r .headRefOid <<<"$v")"
+          if [ "$state" != "OPEN" ]; then
+            echo "::error title=release-merge: refused::bounded-systems/$REPO#$PR is $state, not OPEN."
+            exit 1
+          fi
+          if [ "$head" != "$HEAD_SHA" ]; then
+            echo "::error title=release-merge: refused::the PR head is ${head:0:12}, not the approved ${HEAD_SHA:0:12}. The head moved; run a new ceremony."
+            exit 1
+          fi
+          if [ "$(jq -r '.matched and .ok' <<<"$v")" != "true" ]; then
+            echo "::error title=release-merge: refused::not a pure release PR right now: $(jq -r '.why | join("; ")' <<<"$v")"
+            exit 1
+          fi
+
+      - name: Merge, pinned to the approved head
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ inputs.repo }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          RUNG: ${{ steps.authorization.outputs.rung }}
+          DIGEST: ${{ steps.authorization.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # `sha` makes GitHub refuse (409) if the head moved after the re-read.
+          # update-branch is never called on a release PR.
+          gh api -X PUT "repos/bounded-systems/$REPO/pulls/$PR/merge" \
+            -f merge_method=squash -f sha="$HEAD_SHA" >/dev/null
+          echo "merged bounded-systems/$REPO#$PR at ${HEAD_SHA:0:12} (rung $RUNG, digest $DIGEST)"
+          {
+            echo "## release-merge"
+            echo
+            echo "Merged bounded-systems/$REPO#$PR at \`$HEAD_SHA\`; authorization rung \`$RUNG\`, request digest \`$DIGEST\`."
+          } >> "$GITHUB_STEP_SUMMARY"

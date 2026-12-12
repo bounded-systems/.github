@@ -652,3 +652,111 @@ test("lane: the input default is .github#428 and reaches the script through env"
   assert.match(src, /dependabot_lane_issue:[\s\S]*?default: bounded-systems\/\.github#428/);
   assert.match(src, /DEPENDABOT_LANE: \$\{\{ inputs\.dependabot_lane_issue \}\}/);
 });
+
+// ── The release lane (.github#434: changesets / release-please PRs) ──────────
+// Fixture shape is read from a real changesets PR (prx#1121): author {__typename:
+// Bot, login: bs-door-forge}, head changeset-release/main, commit author user
+// `bs-door-forge[bot]`, signature valid, signer web-flow. The exemption is not a
+// trust grant: merging stays behind release-merge.yml.
+
+const relCommit = (oid = "bbbbbbbb22", login = "bs-door-forge[bot]") => ({
+  commit: { oid, message: "Version Packages", author: { user: { login } },
+    signature: { isValid: true, signer: { login: "web-flow" } } },
+});
+const relPr = ({
+  author = { __typename: "Bot", login: "bs-door-forge" },
+  headRefName = "changeset-release/main",
+  files = ["package.json", "CHANGELOG.md", "packages/a/package.json", "packages/a/CHANGELOG.md", ".changeset/brave-owls.md", "bun.lock"],
+  commits = [relCommit()],
+  ...rest
+} = {}) => botPr({ body: "", author, headRefName, files, commits, ...rest });
+const runRel = (pr, extra = {}) => run({ pr, repo: "bounded-systems/prx", ...extra });
+
+test("release lane green: a pure changesets PR needs no claim, and says why", () => {
+  const r = runRel(relPr());
+  assert.equal(r.status, 0, r.output);
+  assert.match(r.summary, /release lane: no claim needed; merges only through release-merge\.yml/);
+});
+
+test("release lane green: a release-please PR (github-actions author, its own branch)", () => {
+  const r = runRel(relPr({
+    author: { __typename: "Bot", login: "github-actions" },
+    headRefName: "release-please--branches--main",
+    files: [".release-please-manifest.json", "release-please-config.json", "CHANGELOG.md", "Cargo.toml", "Cargo.lock", "version.txt", "jsr.json", "deno.json"],
+    commits: [relCommit("cccccccc33", "github-actions[bot]")],
+  }));
+  assert.equal(r.status, 0, r.output);
+  assert.match(r.summary, /release lane/);
+});
+
+test("release lane red: a human author on the release branch is not exempt", () => {
+  const r = runRel(relPr({ author: { __typename: "User", login: "bs-door-forge" } }));
+  assert.equal(r.status, 1);
+  assert.match(r.output, /not a pure release PR/);
+  assert.doesNotMatch(r.summary, /release lane/);
+});
+
+test("release lane red: a human commit on top", () => {
+  const r = runRel(relPr({ commits: [relCommit(), humanCommit()] }));
+  assert.equal(r.status, 1);
+  assert.match(r.output, /9b86cd45/);
+});
+
+test("release lane red: a file outside the allowlist", () => {
+  for (const f of ["src/x.ts", ".github/workflows/ci.yml", "package.json.bak", ".changeset/sub/x.md", ".changeset/config.json"]) {
+    const r = runRel(relPr({ files: ["package.json", f] }));
+    assert.equal(r.status, 1, f);
+    assert.match(r.output, /outside the release allowlist/, f);
+  }
+});
+
+test("release lane red: truncated commits, truncated files, and no commits", () => {
+  assert.equal(runRel(relPr({ commitsMore: true })).status, 1);
+  assert.equal(runRel(relPr({ filesMore: true })).status, 1);
+  assert.equal(runRel(relPr({ commits: [] })).status, 1);
+});
+
+test("release lane red: a cross-repository head", () => {
+  assert.equal(runRel(relPr({ isCrossRepository: true })).status, 1);
+});
+
+test("release lane red: an unsigned, badly signed or wrongly signed bot commit", () => {
+  for (const signature of [null, { isValid: false, signer: { login: "web-flow" } }, { isValid: true, signer: { login: "bdelanghe" } }]) {
+    const c = relCommit();
+    c.commit.signature = signature;
+    assert.equal(runRel(relPr({ commits: [c] })).status, 1, JSON.stringify(signature));
+  }
+});
+
+test("release lane red: a commit by another bot is not the lane bot's own", () => {
+  assert.equal(runRel(relPr({ commits: [relCommit("dddddddd44", "dependabot[bot]")] })).status, 1);
+});
+
+test("release lane red: the right bot on the wrong branch is an ordinary PR", () => {
+  const r = runRel(relPr({ headRefName: "feature/x" }));
+  assert.equal(r.status, 1);
+  assert.doesNotMatch(r.output, /not a pure release PR/);
+});
+
+test("release lane: the Dependabot lane does not exempt a release PR and vice versa", () => {
+  assert.equal(runRel(relPr({ author: { __typename: "Bot", login: "dependabot" }, commits: [botCommit()] })).status, 1);
+});
+
+test("release lane: release_lanes overrides the built-in lanes, and a malformed one fails naming itself", () => {
+  const lanes = JSON.stringify([{ bots: ["my-bot"], branch: "^rel/" }]);
+  const custom = relPr({ author: { __typename: "Bot", login: "my-bot" }, headRefName: "rel/1", commits: [relCommit("eeeeeeee55", "my-bot[bot]")] });
+  assert.equal(runRel(custom, { env: { RELEASE_LANES: lanes } }).status, 0);
+  // the built-in lane is gone once overridden
+  assert.equal(runRel(relPr(), { env: { RELEASE_LANES: lanes } }).status, 1);
+  for (const v of ["nope", "{}", '[{"bots":"x","branch":"y"}]']) {
+    const r = runRel(relPr(), { env: { RELEASE_LANES: v } });
+    assert.equal(r.status, 1, v);
+    assert.match(r.output, /release_lanes must be/, v);
+  }
+});
+
+test("release lane: the input defaults to empty and reaches the script through env", () => {
+  const src = readFileSync(WORKFLOW, "utf8");
+  assert.match(src, /release_lanes:[\s\S]*?default: ''/);
+  assert.match(src, /RELEASE_LANES: \$\{\{ inputs\.release_lanes \}\}/);
+});

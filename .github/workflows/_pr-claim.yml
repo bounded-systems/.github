@@ -120,6 +120,19 @@ on:
           it. Empty disables the lane.
         type: string
         default: bounded-systems/.github#428
+      release_lanes:
+        description: >-
+          The release lane (.github#434): a JSON list of {bots: [logins], branch: regex}.
+          A PR whose author is one of the lane's bots, from a head in this repo on a
+          matching branch, whose every commit is that bot's own web-flow-signed
+          commit and whose files are only version files, changelogs, changesets and
+          lockfiles, needs no claim: it merges only through release-merge.yml, which
+          needs a human authorization bound to its head commit. Empty (the default)
+          means the built-in lanes: changesets (bs-door-forge on
+          changeset-release/main) and release-please (release-please[bot] or
+          github-actions on release-please--branches--*).
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -149,6 +162,7 @@ jobs:
           MAX_AGE: ${{ inputs.max_claim_age_days }}
           NEED_DOOR: ${{ inputs.require_mechanized_door }}
           DEPENDABOT_LANE: ${{ inputs.dependabot_lane_issue }}
+          RELEASE_LANES: ${{ inputs.release_lanes }}
         run: |
           set -euo pipefail
 
@@ -297,6 +311,79 @@ jobs:
               awk -F'\t' -v r="$lane_repo" -v n="$lane_num" '!($2 == r && $3 == n)' "$cands" > "$cands.t"
               mv "$cands.t" "$cands"
             fi
+          fi
+
+          # ── 2a'. The release lane: a pure release PR needs no claim ────────
+          #
+          # A changesets / release-please PR is the bot's own bookkeeping: version
+          # bumps and changelogs. It names no issue and must not need one. It is
+          # NOT merged by anything that merges other PRs: it merges only through
+          # release-merge.yml, which needs a human authorization bound to this
+          # exact head commit. So this lane is exempt, not trusted.
+          #
+          # The predicate below is the ONE definition. release-merge.yml extracts
+          # it from this file (between the markers) and re-runs it on the live PR,
+          # so the exemption here and the merge gate there cannot drift apart.
+          # Exempt only when ALL hold: a Bot author in the lane, same-repo head, a
+          # lane branch name, every commit that bot's own and web-flow signed,
+          # every file on the release allowlist, and nothing truncated or empty.
+          # `== false`, not `// true` (jq's `//` treats false as missing).
+          read -r -d '' RELEASE_JQ <<'JQ' || true
+          # >>> release-lane.jq
+          def default_lanes: [
+            {bots: ["bs-door-forge"], branch: "^changeset-release/main$"},
+            {bots: ["release-please[bot]", "github-actions"], branch: "^release-please--branches--"}
+          ];
+          def norm: sub("\\[bot\\]$"; "");
+          def allow: "^((.*/)?(package\\.json|CHANGELOG\\.md|package-lock\\.json|bun\\.lockb?|yarn\\.lock|pnpm-lock\\.yaml|Cargo\\.lock|Cargo\\.toml|jsr\\.json|deno\\.json|version\\.txt)|\\.changeset/[^/]+\\.md|\\.release-please-manifest\\.json|release-please-config\\.json)$";
+          (if $lanes == null then default_lanes else $lanes end) as $L
+          | (.headRefName // "") as $br
+          | ((.author.login // "") | norm) as $login
+          | ([$L[] | . as $l | select($br | test($l.branch))] | first) as $lane
+          | if $lane == null then {matched: false, ok: false, why: []} else
+              [ (if .author.__typename == "Bot"
+                    and ($lane.bots | map(norm) | any(. == $login))
+                    and .isCrossRepository == false
+                 then empty else "author is not a lane bot, or the head is not in this repo" end),
+                (if (.commits.pageInfo.hasNextPage == false) and (((.commits.nodes // []) | length) > 0)
+                 then empty else "commits truncated or none" end),
+                (if .files.pageInfo.hasNextPage == false and (((.files.nodes // []) | length) > 0)
+                 then empty else "files truncated or none" end),
+                ([(.commits.nodes // [])[].commit
+                  | select((.author.user.login // "") != ($login + "[bot]")
+                           or (.signature.isValid // false) != true
+                           or (.signature.signer.login // "") != "web-flow")
+                  | .oid[0:8]] as $bad
+                 | if ($bad | length) == 0 then empty
+                   else "commits not authored by the lane bot and web-flow-signed: " + ($bad | join(" ")) end),
+                ([(.files.nodes // [])[].path | select(test(allow) | not)] as $off
+                 | if ($off | length) == 0 then empty
+                   else "files outside the release allowlist: " + ($off | join(" ")) end)
+              ] as $why
+              | {matched: true, ok: ($why | length == 0), why: $why}
+            end
+          # <<< release-lane.jq
+          JQ
+          RELEASE_LANES="${RELEASE_LANES:-}"
+          if [ -n "$RELEASE_LANES" ] && ! printf '%s' "$RELEASE_LANES" | jq -e 'type == "array" and all(.[]; (.bots | type == "array") and (.branch | type == "string"))' >/dev/null 2>&1; then
+            echo "::error title=pr-claim: bad input::release_lanes must be empty or a JSON list of {bots: [logins], branch: regex}"
+            exit 1
+          fi
+          # shellcheck disable=SC2016
+          if rl="$(jq "$P" "$pr_json" | jq -c --argjson lanes "${RELEASE_LANES:-null}" "$RELEASE_JQ" 2>/dev/null)"; then
+            if [ "$(printf '%s' "$rl" | jq -r '.matched and .ok')" = "true" ]; then
+              {
+                echo "## PR gate — claim"
+                echo
+                echo "release lane: no claim needed; merges only through release-merge.yml"
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "release lane: no claim needed; merges only through release-merge.yml"
+              exit 0
+            elif [ "$(printf '%s' "$rl" | jq -r '.matched')" = "true" ]; then
+              echo "::warning title=pr-claim: not a pure release PR::$(printf '%s' "$rl" | jq -r '.why | join("; ")'). It falls through to the normal claim rules."
+            fi
+          else
+            echo "::warning title=pr-claim: release lane not evaluated::the release-lane predicate failed to run; falling through to the normal claim rules."
           fi
 
           sort -u "$cands" -o "$cands"

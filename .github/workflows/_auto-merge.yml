@@ -139,6 +139,22 @@ jobs:
             *) echo "::error::merge_method '$METHOD' is not one of squash|merge|rebase"; exit 1 ;;
           esac
 
+          # RELEASE LANE GUARD. A release PR (changesets / release-please) merges
+          # only through release-merge.yml, after a keeper-verified passkey
+          # approval of its head: never armed, never merged here. This job has
+          # no checkout, so it cannot run the full predicate (the jq in
+          # _pr-claim.yml); it refuses on the BRANCH NAME alone, which is a
+          # superset of the predicate. A human-authored PR on a lane branch is
+          # simply not auto-merged: it fails safe, and merges by hand or via
+          # release-merge.yml. Keep these patterns equal to default_lanes there.
+          head_ref="$(gh pr view "$PR_URL" --json headRefName --jq .headRefName)"
+          case "$head_ref" in
+            changeset-release/main|release-please--branches--*)
+              echo "::notice title=not armed: release lane::$head_ref is a release branch. Release PRs merge only through release-merge.yml."
+              exit 0
+              ;;
+          esac
+
           # Facts first, from the PR itself — never from an error string.
           state="$(gh pr view "$PR_URL" --json isDraft,mergeStateStatus,autoMergeRequest \
             --jq '"\(.isDraft) \(.mergeStateStatus) \(if .autoMergeRequest == null then "unarmed" else "armed" end)"')"
