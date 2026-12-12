@@ -133,6 +133,17 @@ on:
           github-actions on release-please--branches--*).
         type: string
         default: ''
+      runner:
+        description: >-
+          Where the check runs, as JSON: a label string or a list of labels. The
+          default, "ubuntu-latest", is GitHub-hosted, and a private repo skips it
+          (see the job's `if`). A repo whose required checks run on its own runners
+          names them here, e.g. '["self-hosted","linux-x64","pr-untrusted"]', and
+          then the check runs, private or not. Name only labels a runner registered
+          for the calling repo carries: a job no runner takes waits forever, and the
+          required check with it.
+        type: string
+        default: '"ubuntu-latest"'
 
 permissions:
   contents: read
@@ -143,8 +154,10 @@ jobs:
     # private repo's run is billed. A skipped job reports success to the required
     # check `pr-claim / pr-claim`, so private PRs still merge. In a reusable
     # workflow `github.event` is the caller's event, so this is the calling repo.
-    if: github.event.repository.private != true
-    runs-on: ubuntu-latest
+    # A caller that names its own runner (`inputs.runner`) is not billed, so its
+    # check runs whether the repo is private or not.
+    if: github.event.repository.private != true || inputs.runner != '"ubuntu-latest"'
+    runs-on: ${{ fromJSON(inputs.runner) }}
     permissions:
       contents: read
       issues: read
