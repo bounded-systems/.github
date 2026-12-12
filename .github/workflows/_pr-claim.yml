@@ -136,10 +136,10 @@ on:
       runner:
         description: >-
           Where the check runs, as JSON: a label string or a list of labels. The
-          default, "ubuntu-latest", is GitHub-hosted, and a private repo skips it
-          (see the job's `if`). A repo whose required checks run on its own runners
-          names them here, e.g. '["self-hosted","linux-x64","pr-untrusted"]', and
-          then the check runs, private or not. Name only labels a runner registered
+          default, "ubuntu-latest", is GitHub-hosted. A private repo must name its
+          own runners here, or the check waits for a runner that does not exist and
+          never passes (see the job's `runs-on`). For example
+          '["self-hosted","linux-x64","pr-untrusted"]'. Name only labels a runner registered
           for the calling repo carries: a job no runner takes waits forever, and the
           required check with it.
         type: string
@@ -150,14 +150,17 @@ permissions:
 
 jobs:
   pr-claim:
-    # Private repos skip: the org no longer pays for GitHub-hosted minutes, and a
-    # private repo's run is billed. A skipped job reports success to the required
-    # check `pr-claim / pr-claim`, so private PRs still merge. In a reusable
-    # workflow `github.event` is the caller's event, so this is the calling repo.
-    # A caller that names its own runner (`inputs.runner`) is not billed, so its
-    # check runs whether the repo is private or not.
-    if: github.event.repository.private != true || inputs.runner != '"ubuntu-latest"'
-    runs-on: ${{ fromJSON(inputs.runner) }}
+    # A private repo runs this on its own runners. GitHub-hosted minutes are
+    # billed for a private repo and this org pays for none. Until this change a
+    # private caller that named no runner SKIPPED the job, and a skipped job
+    # reports success to the required check `pr-claim / pr-claim`: every private
+    # PR passed unchecked. Now such a caller is sent to a label no runner
+    # carries. The job queues, bills nothing, and the required check stays
+    # pending (GitHub fails a job queued for 24h) until the caller names its own
+    # runner with `runner`. The label is the message, as the Actions page shows
+    # it. In a reusable workflow `github.event` is the caller's event, so this
+    # is the calling repo.
+    runs-on: ${{ (github.event.repository.private == true && inputs.runner == '"ubuntu-latest"') && fromJSON('["self-hosted","pr-claim-private-repo-must-name-a-runner"]') || fromJSON(inputs.runner) }}
     permissions:
       contents: read
       issues: read
