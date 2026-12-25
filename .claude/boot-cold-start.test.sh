@@ -61,6 +61,11 @@ ok() {
 }
 no() {
   echo "  FAIL $1" >&2
+  # In CI, also say it as an annotation, so the failing case is named on the
+  # check itself and not only inside the job log.
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::error file=.claude/boot-cold-start.test.sh,line=${BASH_LINENO[0]}::$1"
+  fi
   FAIL=$((FAIL + 1))
 }
 
