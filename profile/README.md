@@ -223,6 +223,7 @@ flowchart TD
 - 📦 [`prx` on GitHub](https://github.com/bounded-systems/prx)
 - 🚪 [`guest-room` on GitHub](https://github.com/bounded-systems/guest-room)
 
-> Everything here is open source under [MIT](https://opensource.org/license/mit) — the
-> `@bounded-systems/*` libraries and the `door-kit` / `guest-room` runtime
-> alike. Each repo's own `LICENSE` and package manifest is authoritative.
+> The `@bounded-systems/*` libraries and the `door-kit` / `guest-room` runtime are open
+> source under [MIT](https://opensource.org/license/mit). `door-scout` is the exception: its
+> manifest names PolyForm Noncommercial 1.0.0. Each repo's own `LICENSE` and package
+> manifest is authoritative.
