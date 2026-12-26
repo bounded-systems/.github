@@ -90,11 +90,12 @@ jobs:
           default="$(gh api "repos/$TARGET_REPO" --jq .default_branch)"
           cutoff="$(date -u -d "$STALE_DAYS days ago" +%s)"
 
-          # Open PR head branches: the hard exclusion. Paginated so a repo with
-          # more than a page of open PRs does not silently widen the sweep —
-          # a truncated exclusion list is the one failure here that deletes
-          # something it should not.
-          open_heads="$(gh api --paginate "repos/$TARGET_REPO/pulls?state=open&per_page=100" --jq '.[].head.ref' | sort -u)"
+          # Open PR head AND base branches: the hard exclusion. A base branch
+          # counts too: deleting it closes every open PR that targets it.
+          # Paginated so a repo with more than a page of open PRs does not
+          # silently widen the sweep — a truncated exclusion list is the one
+          # failure here that deletes something it should not.
+          open_heads="$(gh api --paginate "repos/$TARGET_REPO/pulls?state=open&per_page=100" --jq '.[] | .head.ref, .base.ref' | sort -u)"
 
           swept=0 kept=0
           while IFS=$'\t' read -r name protected; do
