@@ -437,3 +437,17 @@ test("repo-standard-selftest: triggers on merge_group, and the elevated jobs sta
       `its elevated grant. Gate it on both events.`);
   }
 });
+
+// ── branch-sweep keeps the BASE branch of an open PR, not only its head ──────
+//
+// Deleting a base branch closes every open PR into it, so the open-PR exclusion
+// lists bases as well as heads. Asserted from the file, comments stripped first.
+test("branch-sweep: the open-PR exclusion keeps base branches as well as heads", () => {
+  const src = readFileSync(join(DIR, "branch-sweep.yml"), "utf8")
+    .split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const line = src.split("\n").find((l) => l.includes("pulls?state=open"));
+  assert.ok(line, "branch-sweep.yml no longer reads the open PR list");
+  assert.match(line, /\.head\.ref/, "the exclusion keeps open PR head branches");
+  assert.match(line, /\.base\.ref/,
+    "the exclusion must also keep open PR base branches: deleting a base closes its PRs");
+});
