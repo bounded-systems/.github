@@ -77,7 +77,7 @@ enforceable.
 | `repo-root` | Repo-root resolution capability |
 | `scout` | Content-addressed surface reads with anchored-chain provenance |
 | `slack` | Policy-gated, provenance-tracked Slack read surface |
-| `surface-sync` | Type ontology for work-unit change-detection across GH/branch/worktree/tmux/beads |
+| `surface-sync` | Type ontology for work-unit change-detection across GH/branch/worktree/beads |
 
 ## Beyond the seams
 
