@@ -37,6 +37,11 @@ function gh(args: string[], quiet = false): string {
   });
 }
 
+/** Put the kind of failure on the run's page. Names stay in the log. */
+function annotate(message: string): void {
+  console.log(`::error::${message}`);
+}
+
 /** Public, non-archived repos in the org. */
 function listOrgRepos(): string[] {
   return gh([
@@ -65,6 +70,8 @@ function isCapabilityPackage(name: string): boolean {
     // leave the repo out of the set, so it stops the run.
     const stderr = String((err as { stderr?: unknown }).stderr ?? "");
     if (stderr.includes("HTTP 404")) return false; // no package.json
+    const status = stderr.match(/HTTP \d{3}/)?.[0] ?? "no HTTP status";
+    annotate(`seam coverage not checked: a package.json could not be read (${status})`);
     throw new Error(`could not read package.json of ${name}: ${stderr.trim() || String(err)}`);
   }
   return Buffer.from(contentB64, "base64").toString("utf8").includes('"bounded"');
@@ -76,6 +83,7 @@ function main(): void {
     .filter(isCapabilityPackage)
     .sort();
   if (capability.length === 0) {
+    annotate("seam coverage not checked: no capability package found");
     throw new Error("seam coverage not checked: no capability package found in the org");
   }
 
@@ -94,6 +102,7 @@ function main(): void {
     console.log(`  exempt (permanent — not leaf seams): ${[...EXEMPT].sort().join(", ")}`);
   } catch (err) {
     if (err instanceof UncheckedPackagesError) {
+      annotate(`seam coverage: ${err.packages.length} packages without a claim`);
       console.error(
         `✗ seam-coverage gap — capability packages (carry a 'bounded' block) with NO seam check:\n  ` +
           `${err.packages.join("\n  ")}\n\n` +
