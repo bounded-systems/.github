@@ -32,7 +32,8 @@ const EXEMPT = new Set<string>([
 function gh(args: string[], quiet = false): string {
   return execFileSync("gh", args, {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", quiet ? "ignore" : "inherit"],
+    // quiet keeps gh's error text off the log but on the thrown error (`stderr`).
+    stdio: ["ignore", "pipe", quiet ? "pipe" : "inherit"],
   });
 }
 
@@ -59,8 +60,12 @@ function isCapabilityPackage(name: string): boolean {
       ["api", `repos/bounded-systems/${name}/contents/package.json`, "--jq", ".content"],
       true,
     );
-  } catch {
-    return false; // no package.json
+  } catch (err) {
+    // Only a 404 is an answer. Any other failure (rate limit, network, 5xx) would
+    // leave the repo out of the set, so it stops the run.
+    const stderr = String((err as { stderr?: unknown }).stderr ?? "");
+    if (stderr.includes("HTTP 404")) return false; // no package.json
+    throw new Error(`could not read package.json of ${name}: ${stderr.trim() || String(err)}`);
   }
   return Buffer.from(contentB64, "base64").toString("utf8").includes('"bounded"');
 }
@@ -70,6 +75,9 @@ function main(): void {
     .filter((n) => !EXEMPT.has(n))
     .filter(isCapabilityPackage)
     .sort();
+  if (capability.length === 0) {
+    throw new Error("seam coverage not checked: no capability package found in the org");
+  }
 
   const workspace = mkdtempSync(join(tmpdir(), "seam-coverage-"));
   try {
