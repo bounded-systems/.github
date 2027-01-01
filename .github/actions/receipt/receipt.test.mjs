@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { receipt, safe, status, WITHHELD } from "./receipt.mjs";
 
 const SHA = "a".repeat(40);
+const TREE = "c".repeat(40);
 const DIGEST = "b".repeat(64);
 const now = new Date("2027-01-01T12:00:00Z");
 const base = {
   phase: "end", id: "promote", action: "worker.deploy", target: "https://example.com",
   subject: `ghcr.io/o/site@sha256:${DIGEST}`, authorization: "", outcome: "success", verified: "success",
-  timeoutMinutes: "", ids: "", repository: "o/r", commit: SHA,
+  timeoutMinutes: "", ids: "", repository: "o/r", commit: SHA, tree: TREE,
   workflow: "o/r/.github/workflows/deploy.yml@refs/heads/main", job: "promote", runId: "1", attempt: "2",
 };
 
@@ -19,7 +20,7 @@ test("a receipt carries every field the format names", () => {
   assert.deepEqual(r.subject, [{ name: "ghcr.io/o/site", digest: { sha256: DIGEST } }]);
   assert.deepEqual(r.predicate, {
     phase: "end", action: "worker.deploy", target: "https://example.com",
-    input: { repository: "o/r", commit: SHA },
+    input: { repository: "o/r", commit: SHA, tree: TREE },
     authorization: { sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
     result: { status: "succeeded", verified: "yes", ids: { version_id: "1f0e-22" } },
     execution: { workflow: base.workflow, job: "promote", runId: "1", attempt: 2 },
@@ -85,6 +86,7 @@ test("receipts left by real jobs", { skip: !process.env.RECEIPTS_DIR }, () => {
   const read = (id, phase) => JSON.parse(readFileSync(
     join(process.env.RECEIPTS_DIR, `receipt-selftest-${id}-${process.env.GITHUB_RUN_ATTEMPT}-${phase}.json`), "utf8")).predicate;
   for (const id of ["succeeds", "fails", "times-out", "dies"]) assert.equal(read(id, "begin").result.status, "unknown");
+  assert.match(read("succeeds", "end").input.tree, /^[0-9a-f]{40}$/);
   assert.equal(read("succeeds", "end").result.status, "succeeded");
   assert.equal(read("succeeds", "end").result.verified, "yes");
   assert.equal(read("fails", "end").result.status, "failed");

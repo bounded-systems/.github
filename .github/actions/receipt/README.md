@@ -37,7 +37,7 @@ in-toto has no predicate for a deploy or for an outcome, so this one is ours.
 | `subject` | What was shipped, by digest. The commit when there is no digest. |
 | `predicate.phase` | `begin` or `end` |
 | `predicate.action`, `.target` | What was done, and to what |
-| `predicate.input` | Repository and commit |
+| `predicate.input` | Repository, commit and git tree. The tree is null when the job has no checkout of that commit |
 | `predicate.authorization` | sha256 of the approval request that was redeemed, or null |
 | `predicate.result.status` | `succeeded`, `failed`, `unknown`, `not-attempted` |
 | `predicate.result.verified` | `yes`, `no`, `not-run`: whether the result was read back |
@@ -47,6 +47,21 @@ in-toto has no predicate for a deploy or for an outcome, so this one is ours.
 
 `failed` means the command said so. It does not mean nothing changed: look at
 `verified` before trying again. A cancelled or timed-out command is `unknown`.
+
+## Why, when, and when it counts
+
+**Why it exists.** Each receipt needs a reader. Name it before adding the step; if
+nobody would read it, do not add it. For a deploy, the reader is the repository's
+status page, which shows the version that went live. For a publish, it is the next
+release, which checks whether the version is already out.
+
+**When it is made.** On every attempt, also a failed or unknown one. It is never
+cached or reused.
+
+**When it counts.** It says what one attempt did, at the time in `at`. It does not
+prove that a deploy is still live: read the target for that. A `begin` without an
+`end` counts as unknown, never as failed. It is not signed, so it is a record and
+not an approval.
 
 ## What never goes in
 

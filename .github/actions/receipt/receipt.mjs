@@ -3,6 +3,7 @@
 //
 // A receipt is an in-toto Statement v1. Only the named inputs below are read:
 // never the environment as a whole, never a log, never a response body.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -75,7 +76,7 @@ export function receipt(input, now, begunAt) {
       phase,
       action: safe(input.action),
       target: safe(input.target),
-      input: { repository: input.repository, commit: input.commit },
+      input: { repository: input.repository, commit: input.commit, tree: input.tree },
       authorization: input.authorization
         ? { sha256: createHash("sha256").update(input.authorization, "utf8").digest("hex") }
         : null,
@@ -90,13 +91,23 @@ export function receipt(input, now, begunAt) {
   };
 }
 
+/** The files of that commit, as git names them. Null when the job has no checkout of it. */
+function treeOf(commit) {
+  try {
+    const tree = execFileSync("git", ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return /^[0-9a-f]{40,64}$/.test(tree) ? tree : null;
+  } catch {
+    return null;
+  }
+}
+
 function main(env) {
   const input = {
     phase: env.RECEIPT_PHASE, id: env.RECEIPT_ID, action: env.RECEIPT_ACTION, target: env.RECEIPT_TARGET,
     subject: env.RECEIPT_SUBJECT ?? "", authorization: env.RECEIPT_AUTHORIZATION ?? "",
     outcome: env.RECEIPT_OUTCOME ?? "", verified: env.RECEIPT_VERIFIED ?? "",
     timeoutMinutes: env.RECEIPT_TIMEOUT_MINUTES ?? "", ids: env.RECEIPT_IDS ?? "",
-    repository: env.GITHUB_REPOSITORY, commit: env.GITHUB_SHA, workflow: env.GITHUB_WORKFLOW_REF,
+    repository: env.GITHUB_REPOSITORY, commit: env.GITHUB_SHA, tree: treeOf(env.GITHUB_SHA), workflow: env.GITHUB_WORKFLOW_REF,
     job: env.GITHUB_JOB, runId: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
   };
   const dir = join(env.RUNNER_TEMP, "receipts");
