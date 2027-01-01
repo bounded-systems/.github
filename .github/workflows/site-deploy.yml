@@ -266,7 +266,7 @@ jobs:
       # kept, while nothing has changed yet; the second never turns a good deploy red.
       # Format: .github/actions/receipt/README.md.
       - name: Receipt — about to upload the preview version
-        uses: bounded-systems/.github/.github/actions/receipt@2f65ddd2e1534787fb51fc8c3c5db9ecf762f897 # receipt
+        uses: bounded-systems/.github/.github/actions/receipt@084e45e6053767dceb1b893a2cf7e9ee2a4fa6dc # receipt
         with:
           phase: begin
           id: preview
@@ -324,7 +324,7 @@ jobs:
       - name: Receipt — what became of the preview upload
         if: always()
         continue-on-error: true
-        uses: bounded-systems/.github/.github/actions/receipt@2f65ddd2e1534787fb51fc8c3c5db9ecf762f897 # receipt
+        uses: bounded-systems/.github/.github/actions/receipt@084e45e6053767dceb1b893a2cf7e9ee2a4fa6dc # receipt
         with:
           phase: end
           id: preview
@@ -632,7 +632,7 @@ jobs:
           '
 
       - name: Receipt — about to promote
-        uses: bounded-systems/.github/.github/actions/receipt@2f65ddd2e1534787fb51fc8c3c5db9ecf762f897 # receipt
+        uses: bounded-systems/.github/.github/actions/receipt@084e45e6053767dceb1b893a2cf7e9ee2a4fa6dc # receipt
         with:
           phase: begin
           id: promote
@@ -691,10 +691,9 @@ jobs:
           PROBE_CONFIG="$PROBE_CONFIG" node vendor/conformance-kit/integrity/http-probe.mjs "$DOMAIN"
 
       - name: Receipt — what became of the promote
-        id: receipt
         if: always()
         continue-on-error: true
-        uses: bounded-systems/.github/.github/actions/receipt@2f65ddd2e1534787fb51fc8c3c5db9ecf762f897 # receipt
+        uses: bounded-systems/.github/.github/actions/receipt@084e45e6053767dceb1b893a2cf7e9ee2a4fa6dc # receipt
         with:
           phase: end
           id: promote
@@ -705,24 +704,3 @@ jobs:
           outcome: ${{ steps.promote.outcome }}
           verified: ${{ steps.readback.outcome }}
           ids: version_id=${{ needs.preview.outputs.version_id }}
-
-      # The uploaded file expires, so the receipt is also signed and attached in GHCR to the
-      # artifact it is about. `oras attach` adds a referrer: the site's own tag, digest and
-      # signature do not change, and this job already holds both grants it needs. Public callers
-      # only, because a keyless signature is written to a public log.
-      - name: Keep the promote receipt with the artifact
-        if: >-
-          always() && !github.event.repository.private && contains(inputs.oci, '@sha256:')
-          && steps.receipt.outputs.path != '' && steps.receipt.outputs.status != 'not-attempted'
-        continue-on-error: true
-        env:
-          OCI: ${{ inputs.oci }}
-          RECEIPT: ${{ steps.receipt.outputs.path }}
-        run: |
-          nix develop .#deploy --command bash -euo pipefail -c '
-            cd "$(dirname "$RECEIPT")"
-            f="$(basename "$RECEIPT")"
-            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" > /dev/null
-            oras attach --artifact-type application/vnd.bounded.receipt.v1+json "$OCI" \
-              "$f:application/vnd.in-toto+json" "$f.sigstore.json:application/vnd.dev.sigstore.bundle.v0.3+json"
-          '
