@@ -85,6 +85,9 @@ jobs:
       # The hosted Mac check that required-baseline.yml runs on every pull request in the org.
       - run: bun install --frozen-lockfile --production --ignore-scripts
       - run: bun test scripts/no-hosted-mac.test.mjs
+      - run: bun scripts/no-hosted-mac.mjs --root . --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: node --test .claude/repo-standard-conformance.test.mjs
       # boot.sh's FETCH branch, run as a bare host actually meets it (#848).
       # That branch had only ever executed in a managed session, which runs as

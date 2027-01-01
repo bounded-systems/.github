@@ -162,7 +162,8 @@ jobs:
 
   # The pull request supplies only the files that are read. The check itself comes from this
   # repo's main, so a pull request elsewhere cannot change it. A pull request HERE runs its
-  # own copy, so that a change to the check is tried before it lands.
+  # own copy of the script. This file is read from main even here, so a change to the job
+  # itself first runs after it lands.
   no-hosted-mac:
     # Private repos: hosted minutes are unpaid, see the header.
     if: github.event.repository.private != true
