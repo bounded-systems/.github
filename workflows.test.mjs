@@ -451,3 +451,33 @@ test("branch-sweep: the open-PR exclusion keeps base branches as well as heads",
   assert.match(line, /\.base\.ref/,
     "the exclusion must also keep open PR base branches: deleting a base closes its PRs");
 });
+
+// Each change site-deploy makes at Cloudflare sits between two receipts. The first must come
+// before it, or a lost runner leaves nothing; the second must run however the change ended.
+test("site-deploy: every wrangler change has a receipt before it and after it", () => {
+  const src = readFileSync(join(DIR, "site-deploy.yml"), "utf8")
+    .split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const jobs = src.slice(src.indexOf("\njobs:")).split(/\n(?=  [a-z]+:\n)/).slice(1);
+  let changes = 0;
+  for (const job of jobs) {
+    const steps = job.split(/\n(?=      - )/).slice(1);
+    steps.forEach((step, i) => {
+      if (!/wrangler versions (upload|deploy)/.test(step)) return;
+      changes++;
+      const id = step.match(/^\s+id: (\S+)$/m)?.[1];
+      assert.ok(id, "the change step has an id for its receipt to read");
+      const before = steps[i - 1];
+      assert.match(before, /actions\/receipt@[0-9a-f]{40}/, `${id}: the step right before it is a receipt`);
+      assert.match(before, /phase: begin/);
+      assert.doesNotMatch(before, /continue-on-error/, `${id}: no change without a receipt`);
+      const name = before.match(/^\s+id: (\S+)$/m)[1];
+      const after = steps.slice(i + 1).find((s) => /phase: end/.test(s));
+      assert.ok(after, `${id}: a receipt after it`);
+      assert.match(after, /actions\/receipt@[0-9a-f]{40}/);
+      assert.match(after, /^\s+if: always\(\)$/m);
+      assert.match(after, new RegExp(`^\\s+id: ${name}$`, "m"), `${id}: both receipts name the same change`);
+      assert.ok(after.includes(`outcome: \${{ steps.${id}.outcome }}`), `${id}: the receipt reads its outcome`);
+    });
+  }
+  assert.equal(changes, 2, "the preview upload and the promote");
+});

@@ -261,6 +261,19 @@ jobs:
             tar -xzf oci-out/site.tar.gz -C dist
           '
 
+      # A receipt for each change made at Cloudflare: one right before it, which says "unknown",
+      # and one after it, which says what became of it. The first stops the job when it cannot be
+      # kept, while nothing has changed yet; the second never turns a good deploy red.
+      # Format: .github/actions/receipt/README.md.
+      - name: Receipt — about to upload the preview version
+        uses: bounded-systems/.github/.github/actions/receipt@084e45e6053767dceb1b893a2cf7e9ee2a4fa6dc # receipt
+        with:
+          phase: begin
+          id: preview
+          action: worker.version-upload
+          target: ${{ inputs.domain }}
+          subject: ${{ inputs.oci }}
+
       # Upload a version (preview only — does not change what production serves). Capture the
       # version id (promoted later) + the preview URL (what you review before approving).
       # Run wrangler directly via nix (no inner bash -c), capture output, then parse in the OUTER
@@ -289,6 +302,7 @@ jobs:
       # This is the heavy check (signature + Fulcio cert + Rekor inclusion + identity + manifest);
       # doing it here, pre-promotion, means we never promote a version that doesn't verify.
       - name: Cryptographically verify the preview version
+        id: verify
         env:
           PREVIEW_URL: ${{ steps.upload.outputs.preview_url }}
         run: |
@@ -306,6 +320,22 @@ jobs:
             echo "- **Preview:** ${{ steps.upload.outputs.preview_url }}"
             echo "- **Version:** \`${{ steps.upload.outputs.version_id }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Receipt — what became of the preview upload
+        if: always()
+        continue-on-error: true
+        uses: bounded-systems/.github/.github/actions/receipt@084e45e6053767dceb1b893a2cf7e9ee2a4fa6dc # receipt
+        with:
+          phase: end
+          id: preview
+          action: worker.version-upload
+          target: ${{ inputs.domain }}
+          subject: ${{ inputs.oci }}
+          outcome: ${{ steps.upload.outcome }}
+          verified: ${{ steps.verify.outcome }}
+          ids: |
+            version_id=${{ steps.upload.outputs.version_id }}
+            preview_url=${{ steps.upload.outputs.preview_url }}
 
   # PROMOTE: gated behind the caller's `site-promote` Environment and — when `keeper_url` is set —
   # a Face ID ceremony bound to this run and commit (infra#480). You review the verified preview,
@@ -601,9 +631,21 @@ jobs:
             tar -xzf oci-out/site.tar.gz -C dist
           '
 
+      - name: Receipt — about to promote
+        uses: bounded-systems/.github/.github/actions/receipt@084e45e6053767dceb1b893a2cf7e9ee2a4fa6dc # receipt
+        with:
+          phase: begin
+          id: promote
+          action: worker.version-deploy
+          target: ${{ inputs.domain }}
+          subject: ${{ inputs.oci }}
+          authorization: ${{ steps.redeem.outcome == 'success' && steps.ceremony.outputs.request || '' }}
+          ids: version_id=${{ needs.preview.outputs.version_id }}
+
       # Promote the exact reviewed version to 100% production. A single version spec with no
       # percentage gets all traffic — avoids @100 vs @100% ambiguity.
       - name: Promote reviewed version to production
+        id: promote
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.cfcred.outputs.token }}
           VERSION_ID: ${{ needs.preview.outputs.version_id }}
@@ -614,6 +656,7 @@ jobs:
       # served at the prod domain. (The crypto verification already happened in preview; this proves
       # the edge now serves those same bytes.) A short freshness wait covers edge propagation.
       - name: Verify prod serves the verified version
+        id: readback
         env:
           DOMAIN: ${{ inputs.domain }}
         run: |
@@ -646,3 +689,18 @@ jobs:
             exit 0
           fi
           PROBE_CONFIG="$PROBE_CONFIG" node vendor/conformance-kit/integrity/http-probe.mjs "$DOMAIN"
+
+      - name: Receipt — what became of the promote
+        if: always()
+        continue-on-error: true
+        uses: bounded-systems/.github/.github/actions/receipt@084e45e6053767dceb1b893a2cf7e9ee2a4fa6dc # receipt
+        with:
+          phase: end
+          id: promote
+          action: worker.version-deploy
+          target: ${{ inputs.domain }}
+          subject: ${{ inputs.oci }}
+          authorization: ${{ steps.redeem.outcome == 'success' && steps.ceremony.outputs.request || '' }}
+          outcome: ${{ steps.promote.outcome }}
+          verified: ${{ steps.readback.outcome }}
+          ids: version_id=${{ needs.preview.outputs.version_id }}
