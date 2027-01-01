@@ -1,0 +1,78 @@
+name: receipt
+description: >-
+  Leave a receipt for a change a job makes outside the repository. Call it twice
+  around the change: `begin` right before, `end` after it with `if: always()`.
+  See README.md beside this file.
+inputs:
+  phase:
+    description: "`begin` or `end`."
+    required: true
+  id:
+    description: Name of this change, unique within the run (a matrix adds its own key). Lower case, digits, dashes.
+    required: true
+  action:
+    description: "What is done, e.g. `worker.deploy`, `npm.publish`."
+    required: true
+  target:
+    description: What is changed, e.g. the site's address or the package name.
+    required: true
+  subject:
+    description: "What was shipped, as `name@sha256:<digest>`. Without a digest the subject is this commit."
+    required: false
+    default: ""
+  authorization:
+    description: The approval request that was redeemed. Only its sha256 is kept. Empty when nobody approved.
+    required: false
+    default: ""
+  outcome:
+    description: "`end` only: `steps.<the change>.outcome`."
+    required: false
+    default: ""
+  verified:
+    description: "`end` only: `steps.<the read back>.outcome`. Empty when nothing reads the result back."
+    required: false
+    default: ""
+  timeout-minutes:
+    description: "`end` only: the change step's own `timeout-minutes`, if it has one, so a timeout is recorded as unknown."
+    required: false
+    default: ""
+  ids:
+    description: "Ids the other side gave, one `key=value` a line. Never a token."
+    required: false
+    default: ""
+  retention-days:
+    description: Days GitHub keeps the uploaded file. 0 is the repository's own setting.
+    required: false
+    default: "0"
+outputs:
+  path:
+    description: The receipt on the runner, for a job that also signs it or stores it elsewhere.
+    value: ${{ steps.write.outputs.path }}
+  status:
+    description: "`succeeded`, `failed`, `unknown` or `not-attempted`."
+    value: ${{ steps.write.outputs.status }}
+runs:
+  using: composite
+  steps:
+    - name: Write the receipt
+      id: write
+      shell: bash
+      env:
+        RECEIPT_PHASE: ${{ inputs.phase }}
+        RECEIPT_ID: ${{ inputs.id }}
+        RECEIPT_ACTION: ${{ inputs.action }}
+        RECEIPT_TARGET: ${{ inputs.target }}
+        RECEIPT_SUBJECT: ${{ inputs.subject }}
+        RECEIPT_AUTHORIZATION: ${{ inputs.authorization }}
+        RECEIPT_OUTCOME: ${{ inputs.outcome }}
+        RECEIPT_VERIFIED: ${{ inputs.verified }}
+        RECEIPT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        RECEIPT_IDS: ${{ inputs.ids }}
+      run: node "$GITHUB_ACTION_PATH/receipt.mjs"
+    - name: Keep the receipt with the run
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.write.outputs.name }}
+        path: ${{ steps.write.outputs.path }}
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention-days }}
