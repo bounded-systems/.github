@@ -67,3 +67,14 @@ test("ignore release and spoofed records and fail closed on missing evidence", (
   assert.ok(owns(3, [[release, spoof, claim(3, 3)]]));
   assert.ok(!owns(3, [[]]));
 });
+
+test("record steps parse as complete shell scripts", () => {
+  for (const name of ["claim-ticket", "_claim"]) {
+    const file = new URL(`./.github/workflows/${name}.yml`, import.meta.url);
+    const steps = readFileSync(file, "utf8").split(/^        run: \|\n/m);
+    const record = steps.find((step) => step.includes("# BEGIN claim generation guard"));
+    const input = record.split(/^(?=\S| {1,9}\S)/m)[0].replace(/^ {10}/gm, "");
+    const syntax = spawnSync("bash", ["-n"], { input, encoding: "utf8" });
+    assert.equal(syntax.status, 0, syntax.stderr);
+  }
+});
