@@ -325,9 +325,51 @@ jobs:
             exit 1
           fi
 
+          # BEGIN claim generation guard (#402). Keep both doors identical.
+          # Compare label transitions in issue event order, never across resource clocks.
+          claim_events() {
+            gh api --paginate --slurp "${api#https://api.github.com/}/events?per_page=100" |
+              jq -ce --arg label "$LABEL" '
+                [ .[][] | select(.event == "labeled" or .event == "unlabeled")
+                  | select((.label.name | ascii_downcase) == ($label | ascii_downcase))
+                  | {event, id} ]'
+          }
+          claim_start() {
+            prior="$(claim_events)" || return 1
+            jq -e 'length == 0 or last.event == "unlabeled"' <<<"$prior" >/dev/null
+          }
+          claim_generation() {
+            claim_events | jq -er --argjson prior "$prior" '
+              select(length == ($prior|length) + 1 and .[:-1] == $prior)
+              | last | select(.event == "labeled")
+              | .id | select(type == "number" and . > 0)'
+          }
+          claim_owner() {
+            # Match the exact record, even when the same claimant retries. Older
+            # generation markers cannot win, even if their comments arrive late.
+            gh api --paginate --slurp "${api#https://api.github.com/}/comments?per_page=100" |
+              jq -er --arg tag "$tag" --arg mine "$mine" '
+                [ .[][]
+                  | select(.user.login == "github-actions[bot]" or
+                           .user.login == "bounded-systems-front-desk[bot]")
+                  | select(.body | startswith("🎫 **Claimed** by "))
+                  | select(.body | endswith($tag)) ]
+                | sort_by(.created_at, .id)
+                | (length > 0 and (.[0].id | tostring) == $mine)' >/dev/null &&
+              [[ "$(claim_generation)" == "$generation" ]]
+          }
+          # END claim generation guard
+          claim_start || { echo "::error::Cannot establish an unclaimed label history"; exit 1; }
           post labels "$(jq -nc --arg l "$LABEL" '{labels: [$l]}')"
-          post comments "$(jq -nc --arg c "$CLAIMANT" --arg u "$RUN_URL" --arg a "$ACTOR" --arg z "$AUTHORIZATION" \
-            '{body: ("🎫 **Claimed** by \($c) — dispatched by `\($a)` — [run](\($u))\n\n\($z)\n\n<!-- front-desk-claim -->\nRecorded by the shared claim door, so this record is not guest-authored. Since #264 the door also AUTHENTICATES: the rung above was proved by a passkey assertion the keeper verified as bound to this exact request, not asserted by this run.\n\nRelease by re-running the caller with `release: true`, or by removing the label and unassigning.")}')"
+          generation="$(claim_generation)"
+          tag="<!-- claim-generation:$generation -->"
+          payload="$(jq --arg tag "$tag" -nc --arg c "$CLAIMANT" --arg u "$RUN_URL" --arg a "$ACTOR" --arg z "$AUTHORIZATION" \
+            '{body: ("🎫 **Claimed** by \($c) — dispatched by `\($a)` — [run](\($u))\n\n\($z)\n\n<!-- front-desk-claim -->\nRecorded by the shared claim door, so this record is not guest-authored. Since #264 the door also AUTHENTICATES: the rung above was proved by a passkey assertion the keeper verified as bound to this exact request, not asserted by this run.\n\nRelease by re-running the caller with `release: true`, or by removing the label and unassigning.\n\n\($tag)")}')"
+          mine="$(gh api -X POST "${api#https://api.github.com/}/comments" --input - --jq .id <<<"$payload")"
+          if ! claim_owner; then
+            echo "::error::Claim lost or generation changed. Inspect the issue before retrying. No label removed."
+            exit 1
+          fi
 
           # PROJECTION ONLY, AND DELIBERATELY LAST AND NON-FATAL. Most
           # dispatchers are bots and are not assignable. Failing here would
@@ -352,5 +394,6 @@ jobs:
             exit 1
           fi
 
+          claim_owner || { echo "::error::Claim changed during projection"; exit 1; }
           echo "Claimed #${ISSUE} for ${CLAIMANT}."
           echo "✅ **Claimed** #${ISSUE} for \`${CLAIMANT}\`." >> "$GITHUB_STEP_SUMMARY"
