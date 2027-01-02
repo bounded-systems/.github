@@ -260,7 +260,45 @@ jobs:
               >/dev/null
           fi
 
+          # BEGIN claim generation guard (#402). Keep both doors identical.
+          # Compare label transitions in issue event order, never across resource clocks.
+          claim_events() {
+            gh api --paginate --slurp "${api#https://api.github.com/}/events?per_page=100" |
+              jq -ce --arg label "$LABEL" '
+                [ .[][] | select(.event == "labeled" or .event == "unlabeled")
+                  | select((.label.name | ascii_downcase) == ($label | ascii_downcase))
+                  | {event, id} ]'
+          }
+          claim_start() {
+            prior="$(claim_events)" || return 1
+            jq -e 'length == 0 or last.event == "unlabeled"' <<<"$prior" >/dev/null
+          }
+          claim_generation() {
+            claim_events | jq -er --argjson prior "$prior" '
+              select(length == ($prior|length) + 1 and .[:-1] == $prior)
+              | last | select(.event == "labeled")
+              | .id | select(type == "number" and . > 0)'
+          }
+          claim_owner() {
+            # Match the exact record, even when the same claimant retries. Older
+            # generation markers cannot win, even if their comments arrive late.
+            gh api --paginate --slurp "${api#https://api.github.com/}/comments?per_page=100" |
+              jq -er --arg tag "$tag" --arg mine "$mine" '
+                [ .[][]
+                  | select(.user.login == "github-actions[bot]" or
+                           .user.login == "bounded-systems-front-desk[bot]")
+                  | select(.body | startswith("🎫 **Claimed** by "))
+                  | select(.body | endswith($tag)) ]
+                | sort_by(.created_at, .id)
+                | (length > 0 and (.[0].id | tostring) == $mine)' >/dev/null &&
+              [[ "$(claim_generation)" == "$generation" ]]
+          }
+          # END claim generation guard
+          LABEL=claimed
+          claim_start || { echo "::error::Cannot establish an unclaimed label history"; exit 1; }
           gh api -X POST "$api/labels" -f 'labels[]=claimed' >/dev/null
+          generation="$(claim_generation)"
+          tag="<!-- claim-generation:$generation -->"
 
           # Name the dispatcher alongside the claimant: the fallback door
           # (claim-relay, .github-private#532) already records both, and the
@@ -278,7 +316,12 @@ jobs:
           # without trusting the keeper's own rendering of itself.
           body="$(printf '🎫 **Claimed** by %s — dispatched by `%s` — [run](%s)\n\n%s\n\n<!-- claim-ticket -->\nRelease by removing the `claimed` label (and unassigning) if work stops without a merged PR.' \
             "$CLAIMANT" "$ACTOR" "$RUN_URL" "$AUTHORIZATION")"
-          gh api -X POST "$api/comments" -f body="$body" >/dev/null
+          body="$(printf '%s\n\n%s' "$body" "$tag")"
+          mine="$(gh api -X POST "$api/comments" -f body="$body" --jq .id)"
+          if ! claim_owner; then
+            echo "::error::Claim lost or generation changed. Inspect the issue before retrying. No label removed."
+            exit 1
+          fi
 
           # Projection only — most dispatchers are bots and not assignable, and
           # the claim above is already recorded either way.
@@ -293,5 +336,6 @@ jobs:
             exit 1
           fi
 
+          claim_owner || { echo "::error::Claim changed during projection"; exit 1; }
           echo "✅ **Claimed** bounded-systems/$REPO#$ISSUE for \`$CLAIMANT\` — authorization: \`$RUNG\`." >> "$GITHUB_STEP_SUMMARY"
           echo "claimed: bounded-systems/$REPO#$ISSUE by $CLAIMANT ($RUNG)"
